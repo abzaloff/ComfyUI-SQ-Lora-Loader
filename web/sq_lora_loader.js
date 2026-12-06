@@ -127,6 +127,32 @@ style.innerHTML = `
     padding: 4px 10px; cursor: pointer; font-size: 12px;
   }
   .sq-strength-popup button:hover { background: #444; border-color: #66c0f4; }
+  .sq-node-panel { box-sizing: border-box; width: 100%; padding: 2px 6px 6px;
+    color: #ddd; font: 12px sans-serif; pointer-events: auto; }
+  .sq-node-panel * { box-sizing: border-box; }
+  .sq-node-header, .sq-node-row { display: flex; align-items: center; gap: 6px; height: 26px; }
+  .sq-node-header { color: #aaa; }
+  .sq-node-header .sq-node-label { flex: 1; }
+  .sq-node-row button, .sq-node-header button { color: #ddd; font: inherit; cursor: pointer; }
+  .sq-node-toggle { flex: 0 0 22px; height: 22px; border: 0; background: none;
+    display: grid; place-items: center; padding: 0; }
+  .sq-node-toggle::after { content: ""; width: 14px; height: 14px;
+    border-radius: 50%; background: #555; }
+  .sq-node-toggle.active::after { background: #4caf50; }
+  .sq-node-name, .sq-node-strength, .sq-node-delete, .sq-node-add {
+    height: 20px; border: 1px solid #444; border-radius: 4px; background: #222; }
+  .sq-node-name { min-width: 0; flex: 1; display: flex; align-items: center;
+    padding: 0 5px; text-align: left; }
+  .sq-node-name span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .sq-node-name { cursor: pointer; }
+  .sq-node-handle { flex: 0 0 16px; cursor: grab; text-align: center; }
+  .sq-node-row.drop-target .sq-node-name { border-color: #66c0f4; }
+  .sq-node-strength { flex: 0 0 64px; display: flex; align-items: center; justify-content: space-between; }
+  .sq-node-strength button { border: 0; background: none; padding: 0 3px; }
+  .sq-node-strength button.value { flex: 1; min-width: 0; padding: 0; }
+  .sq-node-delete { flex: 0 0 22px; color: #ff6b6b !important; background: #3a2222; }
+  .sq-node-add { width: calc(100% - 28px); margin-left: 28px; color: #aaa !important; }
+  .sq-node-row.inactive { opacity: 0.4; }
 `;
 document.head.appendChild(style);
 
@@ -137,6 +163,11 @@ app.registerExtension({
 
     node.loraList = [];
     let allActiveState = true;
+    let modernPanel = null;
+    let modernWidget = null;
+    let changeTimer = null;
+    const usesModernNodes = () => !!(window.LiteGraph?.vueNodesMode ??
+      app.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled"));
     
     if (!node.selectedCategory) {
       node.selectedCategory = "All";
@@ -186,6 +217,7 @@ app.registerExtension({
         }
       } catch (e) {}
       ensureEmptyRow();
+      renderModernPanel();
     };
 
     async function openLoraPicker(onSelect) {
@@ -527,27 +559,236 @@ app.registerExtension({
       }, 100);
     }
 
-    function syncData() {
+    function syncData(render = true) {
       const widget = node.widgets?.find(w => w.name === "lora_data");
       if (widget) {
         const validLoras = node.loraList.filter(l => l.name !== "");
         widget.value = JSON.stringify(validLoras);
       }
       node.setDirtyCanvas(true, true);
+      if (render) renderModernPanel();
+      clearTimeout(changeTimer);
+      changeTimer = setTimeout(() => {
+        try {
+          const workflow = app.extensionManager?.workflow?.activeWorkflow ??
+            app.workflowManager?.activeWorkflow;
+          const tracker = workflow?.changeTracker;
+          if (tracker?.captureCanvasState) tracker.captureCanvasState();
+          else tracker?.checkState?.();
+        } catch (e) {
+          console.warn("SQ Lora Loader: could not record workflow change", e);
+        }
+      }, 120);
+    }
+
+    function renderModernPanel() {
+      if (!modernPanel) return;
+      modernPanel.replaceChildren();
+      const makeButton = (className, label, title, action) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = className;
+        button.textContent = label;
+        button.title = title;
+        if (action) button.onclick = action;
+        return button;
+      };
+
+      const header = document.createElement("div");
+      header.className = "sq-node-header";
+      const toggleAll = makeButton(`sq-node-toggle ${allActiveState ? "active" : ""}`,
+        "", "Toggle All", () => {
+          allActiveState = !allActiveState;
+          node.loraList.forEach(item => item.active = allActiveState);
+          syncData();
+        });
+      const label = document.createElement("span");
+      label.className = "sq-node-label";
+      label.textContent = "Toggle All";
+      const strengthLabel = document.createElement("span");
+      strengthLabel.textContent = "Strength";
+      strengthLabel.style.width = "92px";
+      header.append(toggleAll, label, strengthLabel);
+      modernPanel.appendChild(header);
+
+      node.loraList.forEach((item, index) => {
+        const row = document.createElement("div");
+        row.className = `sq-node-row ${item.name && !item.active ? "inactive" : ""}`;
+        row.dataset.index = String(index);
+        if (!item.name) {
+          row.appendChild(makeButton("sq-node-add", "+", "Add LoRA", () => {
+            openLoraPicker((name, strength) => {
+              item.name = name;
+              item.strength = strength ?? 1.0;
+              ensureEmptyRow();
+              syncData();
+            });
+          }));
+          modernPanel.appendChild(row);
+          return;
+        }
+        row.dataset.filled = "true";
+        row.appendChild(makeButton(`sq-node-toggle ${item.active ? "active" : ""}`,
+          "", `Toggle ${item.name}`, () => { item.active = !item.active; syncData(); }));
+
+        const name = document.createElement("div");
+        name.className = "sq-node-name";
+        name.title = item.name;
+        name.onclick = () => openLoraPicker((selectedName, strength) => {
+          item.name = selectedName;
+          item.strength = strength ?? 1.0;
+          syncData();
+        });
+        const handle = document.createElement("span");
+        handle.className = "sq-node-handle";
+        handle.textContent = "≡";
+        handle.title = "Drag to reorder";
+        handle.onpointerdown = e => {
+          e.preventDefault();
+          e.stopPropagation();
+          const startY = e.clientY;
+          let target = index;
+          let moved = false;
+          const move = event => {
+            if (Math.abs(event.clientY - startY) < 4) return;
+            moved = true;
+            const rows = [...modernPanel.querySelectorAll(".sq-node-row[data-filled]")];
+            let closest = Infinity;
+            rows.forEach((candidate, i) => {
+              const rect = candidate.getBoundingClientRect();
+              const distance = Math.abs(rect.top + rect.height / 2 - event.clientY);
+              if (distance < closest) {
+                closest = distance;
+                target = i;
+              }
+            });
+            rows.forEach((candidate, i) => candidate.classList.toggle("drop-target", i === target));
+          };
+          const finish = (apply = true) => {
+            window.removeEventListener("pointermove", move, true);
+            window.removeEventListener("pointerup", release, true);
+            window.removeEventListener("blur", cancel);
+            if (apply && moved && target !== index) {
+              node.loraList.splice(index, 1);
+              node.loraList.splice(target, 0, item);
+              syncData();
+            } else {
+              modernPanel.querySelectorAll(".drop-target").forEach(el => el.classList.remove("drop-target"));
+            }
+          };
+          const release = () => finish();
+          const cancel = () => finish(false);
+          window.addEventListener("pointermove", move, true);
+          window.addEventListener("pointerup", release, true);
+          window.addEventListener("blur", cancel);
+        };
+        const fileName = document.createElement("span");
+        fileName.textContent = item.name.split(/[\\/]/).pop();
+        name.appendChild(fileName);
+        row.append(handle, name);
+
+        const strength = document.createElement("div");
+        strength.className = "sq-node-strength";
+        strength.appendChild(makeButton("", "◄", "Decrease strength", () => {
+          item.strength = Math.max(-10, Math.round((item.strength - 0.05) * 100) / 100);
+          syncData();
+        }));
+        const value = makeButton("value", item.strength.toFixed(2), "Click to enter or drag to change strength");
+        value.onpointerdown = e => {
+          e.preventDefault();
+          e.stopPropagation();
+          const startX = e.clientX;
+          const startValue = item.strength;
+          let moved = false;
+          const move = event => {
+            if (Math.abs(event.clientX - startX) >= 3) moved = true;
+            if (!moved) return;
+            const next = Math.max(-10, Math.min(10,
+              Math.round((startValue + (event.clientX - startX) / 300) * 100) / 100));
+            if (next !== item.strength) {
+              item.strength = next;
+              value.textContent = next.toFixed(2);
+              syncData(false);
+            }
+          };
+          const finish = event => {
+            window.removeEventListener("pointermove", move, true);
+            window.removeEventListener("pointerup", finish, true);
+            window.removeEventListener("blur", cancel);
+            if (moved) renderModernPanel();
+            else openStrengthInput(item.strength, event.clientX, event.clientY, newValue => {
+              item.strength = newValue;
+              syncData();
+            });
+          };
+          const cancel = () => {
+            window.removeEventListener("pointermove", move, true);
+            window.removeEventListener("pointerup", finish, true);
+            window.removeEventListener("blur", cancel);
+            renderModernPanel();
+          };
+          window.addEventListener("pointermove", move, true);
+          window.addEventListener("pointerup", finish, true);
+          window.addEventListener("blur", cancel);
+        };
+        strength.appendChild(value);
+        strength.appendChild(makeButton("", "►", "Increase strength", () => {
+          item.strength = Math.min(10, Math.round((item.strength + 0.05) * 100) / 100);
+          syncData();
+        }));
+        row.appendChild(strength);
+        row.appendChild(makeButton("sq-node-delete", "✕", "Remove LoRA", () => {
+          node.loraList.splice(index, 1);
+          ensureEmptyRow();
+          syncData();
+        }));
+        modernPanel.appendChild(row);
+      });
+    }
+
+    function updateRenderer() {
+      if (usesModernNodes() && !modernWidget) {
+        modernPanel = document.createElement("div");
+        modernPanel.className = "sq-node-panel";
+        modernPanel.onpointerdown = e => e.stopPropagation();
+        modernWidget = node.addDOMWidget("sq_lora_rows", "div", modernPanel, {
+          serialize: false,
+          hideOnZoom: false,
+          getMinHeight: () => 34 + node.loraList.length * 26,
+        });
+        modernWidget.serialize = false;
+        Object.defineProperty(modernWidget, "width", {
+          configurable: true,
+          get: () => undefined,
+          set: () => {},
+        });
+        renderModernPanel();
+      } else if (!usesModernNodes() && modernWidget) {
+        if (node.removeWidget) node.removeWidget(modernWidget);
+        else {
+          modernWidget.onRemove?.();
+          const index = node.widgets.indexOf(modernWidget);
+          if (index >= 0) node.widgets.splice(index, 1);
+        }
+        modernPanel = null;
+        modernWidget = null;
+      }
+      updateNodeSize();
+      node.graph?.trigger?.("node:slot-label:changed", { nodeId: node.id });
+      node.setDirtyCanvas(true, true);
     }
 
     function updateNodeSize() {
-      const baseHeight = 85;
+      const baseHeight = usesModernNodes() ? 110 : 85;
       const rowHeight = 26;
-      node.size[1] = baseHeight + node.loraList.length * rowHeight;
-      if (node.size[0] < 350) {
-        node.size[0] = 350;
-      }
+      const size = [Math.max(350, node.size[0]), baseHeight + node.loraList.length * rowHeight];
+      if (node.setSize) node.setSize(size);
+      else node.size = size;
     }
 
     const origOnResize = node.onResize;
     node.onResize = function(size) {
-      const baseHeight = 85;
+      const baseHeight = usesModernNodes() ? 110 : 85;
       const rowHeight = 26;
       const minHeight = baseHeight + node.loraList.length * rowHeight;
       if (size[1] < minHeight) {
@@ -559,7 +800,7 @@ app.registerExtension({
     };
 
     node.onDrawForeground = function(ctx) {
-      if (node.flags.collapsed) return;
+      if (node.flags.collapsed || usesModernNodes()) return;
 
       const isBypassed = node.mode === 2 || node.mode === 4 || node.mode === 3;
       ctx.save();
@@ -780,6 +1021,7 @@ app.registerExtension({
     };
 
     node.onMouseDown = function(e, pos) {
+      if (usesModernNodes()) return false;
       if (node.mode === 2 || node.mode === 4 || node.mode === 3) return false;
 
       const marginX = 10;
@@ -881,6 +1123,15 @@ app.registerExtension({
       return false;
     };
 
-    updateNodeSize();
+    updateRenderer();
+    const settings = app.ui?.settings;
+    const onRendererChange = () => setTimeout(updateRenderer, 0);
+    settings?.addEventListener?.("Comfy.VueNodes.Enabled.change", onRendererChange);
+    const originalOnRemoved = node.onRemoved;
+    node.onRemoved = function() {
+      settings?.removeEventListener?.("Comfy.VueNodes.Enabled.change", onRendererChange);
+      clearTimeout(changeTimer);
+      return originalOnRemoved?.apply(this, arguments);
+    };
   }
 });
